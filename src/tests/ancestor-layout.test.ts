@@ -318,4 +318,114 @@ describe('ancestor layout engine', () => {
     expect(Math.abs(maternal - nodeCenterX(byId('m')))).toBeLessThan(1);
     expect(findHorizontalOverlaps(layout.nodes)).toEqual([]);
   });
+
+  it('keeps a person with two spouses in one block', () => {
+    const project = createEmptyProject();
+    const people: { id: string; gender: 'male' | 'female' }[] = [
+      { id: 'a', gender: 'male' },
+      { id: 'b', gender: 'female' },
+      { id: 'c', gender: 'female' },
+      { id: 'k1', gender: 'male' },
+      { id: 'k2', gender: 'female' },
+      { id: 's1', gender: 'male' },
+      { id: 's1w', gender: 'female' },
+      { id: 's2', gender: 'female' },
+      { id: 's2w', gender: 'male' },
+      { id: 'sk', gender: 'male' },
+    ];
+    for (const person of people) {
+      project.persons[person.id] = createEmptyPerson({
+        id: person.id,
+        gender: person.gender,
+        givenName: person.id,
+      });
+    }
+    project.unions = {
+      ab: { id: 'ab', partnerIds: ['a', 'b'], childIds: ['k1'] },
+      ac: { id: 'ac', partnerIds: ['a', 'c'], childIds: ['k2'] },
+      s1u: { id: 's1u', partnerIds: ['s1', 's1w'], childIds: ['sk'] },
+      s2u: { id: 's2u', partnerIds: ['s2', 's2w'], childIds: [] },
+    };
+    project.persons.a.unionIds = ['ab', 'ac'];
+    project.persons.b.unionIds = ['ab'];
+    project.persons.c.unionIds = ['ac'];
+    project.persons.k1.parentUnionIds = ['ab'];
+    project.persons.k2.parentUnionIds = ['ac'];
+    project.persons.s1.unionIds = ['s1u'];
+    project.persons.s1w.unionIds = ['s1u'];
+    project.persons.s2.unionIds = ['s2u'];
+    project.persons.s2w.unionIds = ['s2u'];
+    project.persons.sk.parentUnionIds = ['s1u'];
+    project.center = { type: 'person', id: 'a' };
+    project.viewSettings = {
+      ...project.viewSettings,
+      showAllPersons: true,
+      generationsUp: 1,
+      generationsDown: 1,
+    };
+
+    const layout = buildLayout(project);
+    const byId = (id: string) => layout.nodes.find((n) => n.personId === id)!;
+    for (const node of layout.nodes) {
+      expect(Number.isFinite(node.x)).toBe(true);
+      expect(Math.abs(node.x)).toBeLessThan(4000);
+    }
+    expect(byId('b').layer).toBe(byId('a').layer);
+    expect(byId('c').layer).toBe(byId('a').layer);
+    const ax = nodeCenterX(byId('a'));
+    expect(Math.abs(nodeCenterX(byId('b')) - ax)).toBeLessThan(400);
+    expect(Math.abs(nodeCenterX(byId('c')) - ax)).toBeLessThan(400);
+    expect(findHorizontalOverlaps(layout.nodes)).toEqual([]);
+  });
+
+  it('assigns kinship layers when showAll reaches in-laws', () => {
+    const project = createEmptyProject();
+    const ids = ['c', 'ch', 'sp', 'pf', 'pm', 'gp', 'sb', 'sbc'] as const;
+    for (const id of ids) {
+      project.persons[id] = createEmptyPerson({
+        id,
+        gender: id === 'pf' || id === 'gp' || id === 'sbc' ? 'male' : 'female',
+        givenName: id,
+      });
+    }
+    project.unions = {
+      cu: { id: 'cu', partnerIds: ['c'], childIds: ['ch'] },
+      mu: { id: 'mu', partnerIds: ['ch', 'sp'], childIds: [] },
+      pu: { id: 'pu', partnerIds: ['pf', 'pm'], childIds: ['sp', 'sb'] },
+      gu: { id: 'gu', partnerIds: ['gp'], childIds: ['pf'] },
+      su: { id: 'su', partnerIds: ['sb'], childIds: ['sbc'] },
+    };
+    project.persons.c.unionIds = ['cu'];
+    project.persons.ch.parentUnionIds = ['cu'];
+    project.persons.ch.unionIds = ['mu'];
+    project.persons.sp.unionIds = ['mu'];
+    project.persons.sp.parentUnionIds = ['pu'];
+    project.persons.pf.unionIds = ['pu'];
+    project.persons.pf.parentUnionIds = ['gu'];
+    project.persons.pm.unionIds = ['pu'];
+    project.persons.gp.unionIds = ['gu'];
+    project.persons.sb.parentUnionIds = ['pu'];
+    project.persons.sb.unionIds = ['su'];
+    project.persons.sbc.parentUnionIds = ['su'];
+    project.center = { type: 'person', id: 'c' };
+    project.viewSettings = {
+      ...project.viewSettings,
+      showAllPersons: true,
+      generationsUp: 0,
+      generationsDown: 1,
+      sideBranchesAt: 0,
+    };
+
+    const layout = buildLayout(project);
+    const layer = (id: string) => layout.nodes.find((n) => n.personId === id)!.layer;
+    expect(layer('sp')).toBe(layer('ch'));
+    expect(layer('pf')).toBe(layer('sp') - 1);
+    expect(layer('gp')).toBe(layer('pf') - 1);
+    expect(layer('sb')).toBe(layer('sp'));
+    expect(layer('sbc')).toBe(layer('sb') + 1);
+    for (const node of layout.nodes) {
+      expect(Number.isFinite(node.x)).toBe(true);
+      expect(Math.abs(node.x)).toBeLessThan(4000);
+    }
+  });
 });

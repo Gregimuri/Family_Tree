@@ -23,20 +23,40 @@ export function shiftPersons(ctx: LayoutContext, personIds: Iterable<string>, de
   }
 }
 
+function sameLayerPartners(ctx: LayoutContext, personId: string, layer: number): string[] {
+  const person = ctx.project.persons[personId];
+  if (!person) return [];
+  const ids: string[] = [];
+  for (const uid of [...person.unionIds, ...person.parentUnionIds]) {
+    const partners = ctx.project.unions[uid]?.partnerIds ?? [];
+    if (!partners.includes(personId)) continue;
+    for (const pid of partners) {
+      if (ctx.getPlacement(pid)?.layer === layer && ctx.personToNode.has(pid)) ids.push(pid);
+    }
+  }
+  return ids;
+}
+
+/** Все соседи по браку на одном слое. Человек входит только в одну такую группу. */
 export function findCoupleOnLayer(ctx: LayoutContext, personId: string, layer: number): string[] {
-  for (const uid of ctx.project.persons[personId]?.unionIds ?? []) {
-    const partners = ctx.project.unions[uid]?.partnerIds.filter(
-      (id) => ctx.getPlacement(id)?.layer === layer && ctx.personToNode.has(id),
-    );
-    if (partners && partners.includes(personId) && partners.length >= 2) return partners;
+  const placement = ctx.getPlacement(personId);
+  if (!placement || placement.layer !== layer || !ctx.personToNode.has(personId)) return [personId];
+
+  const component: string[] = [];
+  const seen = new Set<string>();
+  const queue = [personId];
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    if (seen.has(id)) continue;
+    const onLayer = ctx.getPlacement(id)?.layer === layer && ctx.personToNode.has(id);
+    if (!onLayer) continue;
+    seen.add(id);
+    component.push(id);
+    for (const pid of sameLayerPartners(ctx, id, layer)) {
+      if (!seen.has(pid)) queue.push(pid);
+    }
   }
-  for (const puid of ctx.project.persons[personId]?.parentUnionIds ?? []) {
-    const partners = ctx.project.unions[puid]?.partnerIds.filter(
-      (id) => ctx.getPlacement(id)?.layer === layer && ctx.personToNode.has(id),
-    );
-    if (partners && partners.includes(personId)) return partners.length > 0 ? partners : [personId];
-  }
-  return [personId];
+  return component.length > 0 ? component : [personId];
 }
 
 function childrenBelowUnit(ctx: LayoutContext, partnerIds: string[], parentLayer: number): string[] {
@@ -81,9 +101,11 @@ export function buildLayerUnits(ctx: LayoutContext, layer: number): LayerUnit[] 
 
   for (const placement of onLayer) {
     if (assigned.has(placement.personId)) continue;
-    const coupleIds = findCoupleOnLayer(ctx, placement.personId, layer);
-    coupleIds.forEach((id) => assigned.add(id));
+    const coupleIds = findCoupleOnLayer(ctx, placement.personId, layer).filter(
+      (id) => !assigned.has(id) && ctx.getPlacement(id)?.layer === layer,
+    );
     if (coupleIds.length === 0) continue;
+    coupleIds.forEach((id) => assigned.add(id));
     units.push({ personIds: coupleIds, ...measureUnit(ctx, coupleIds) });
   }
 

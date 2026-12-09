@@ -407,16 +407,14 @@ export function buildGraph(
     if (personToNode.has(personId)) continue;
     const person = project.persons[personId];
     if (!person || !shouldIncludePerson(person, settings)) continue;
-    if (limits.showAll) {
-      addPerson(personId, 0, 'right', 99);
-      continue;
-    }
+    if (limits.showAll) continue;
     if (person.parentUnionIds.length > 0 || person.unionIds.length > 0) continue;
     if (isLinkedToFamilyTree(person, project)) continue;
     addPerson(personId, 0, 'right', 99);
   }
 
   if (limits.showAll) {
+    placeUnplacedByKinship();
     syncAllFamilyLinks();
   }
 
@@ -429,16 +427,63 @@ export function buildGraph(
     return node?.kind === 'person' ? node : null;
   }
 
-  /** Добавляет parent-child рёбра и unionId/parentUnionId для всех видимых персон. */
-  function syncAllFamilyLinks() {
-    for (const personId of Object.keys(project.persons)) {
+  /**
+   * Родственники за пределом основного обхода получают слой от уже стоящих людей:
+   * родители выше, дети ниже, супруги на том же поколении.
+   */
+  function placeUnplacedByKinship() {
+    const queue = [...personToNode.keys()];
+
+    const ensure = (
+      personId: string,
+      layer: number,
+      unionId?: string,
+      parentUnionId?: string,
+    ) => {
       const person = project.persons[personId];
-      if (!person || !shouldIncludePerson(person, settings)) continue;
-      if (!personToNode.has(personId)) {
-        addPerson(personId, 0, 'right', 99);
+      if (!person || !shouldIncludePerson(person, settings) || personToNode.has(personId)) return;
+      addPerson(personId, layer, 'main', 0, unionId, undefined, parentUnionId);
+      queue.push(personId);
+    };
+
+    while (true) {
+      if (queue.length === 0) {
+        const nextId = Object.keys(project.persons).find((id) => {
+          const person = project.persons[id];
+          return person && shouldIncludePerson(person, settings) && !personToNode.has(id);
+        });
+        if (!nextId) break;
+        addPerson(nextId, 0, 'right', 99);
+        queue.push(nextId);
+      }
+
+      const personId = queue.shift()!;
+      const node = getPersonNode(personId);
+      const person = project.persons[personId];
+      if (!node || !person) continue;
+
+      for (const unionId of person.parentUnionIds) {
+        const union = project.unions[unionId];
+        if (!union) continue;
+        node.parentUnionId = node.parentUnionId ?? unionId;
+        for (const parentId of union.partnerIds) ensure(parentId, node.layer - 1, unionId);
+        for (const sibId of union.childIds) ensure(sibId, node.layer, undefined, unionId);
+      }
+
+      for (const unionId of person.unionIds) {
+        const union = project.unions[unionId];
+        if (!union) continue;
+        node.unionId = node.unionId ?? unionId;
+        for (const partnerId of union.partnerIds) ensure(partnerId, node.layer, unionId);
+        for (const childId of union.childIds) {
+          ensure(childId, node.layer + 1, undefined, unionId);
+        }
       }
     }
+  }
 
+  /** Добавляет parent-child рёбра и unionId/parentUnionId для всех видимых персон. */
+  function syncAllFamilyLinks() {
     for (const [personId, childNodeId] of personToNode) {
       const person = project.persons[personId];
       if (!person) continue;

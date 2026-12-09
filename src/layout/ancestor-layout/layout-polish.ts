@@ -2,6 +2,7 @@ import type { LayoutContext } from './layout-context';
 import { placeCoupleAtCenter } from './layout-couple';
 import { COUPLE_GAP_CELLS } from './grid-math';
 import {
+  buildLayerUnits,
   findCoupleOnLayer,
   measureUnit,
   personHalfWidthCells,
@@ -221,17 +222,20 @@ function spreadOverlappingLayer(ctx: LayoutContext, layer: number): boolean {
 }
 
 function buildLayerUnitsSafe(ctx: LayoutContext, layer: number): LayerUnit[] {
-  const onLayer = ctx.personsOnLayer(layer).sort((a, b) => a.centerXCells - b.centerXCells);
-  const assigned = new Set<string>();
-  const units: LayerUnit[] = [];
-  for (const placement of onLayer) {
-    if (assigned.has(placement.personId)) continue;
-    const coupleIds = findCoupleOnLayer(ctx, placement.personId, layer);
-    coupleIds.forEach((id) => assigned.add(id));
-    if (coupleIds.length === 0) continue;
-    units.push({ personIds: coupleIds, ...measureUnit(ctx, coupleIds) });
+  return buildLayerUnits(ctx, layer);
+}
+
+/** Карточки одного слоя не наезжают друг на друга, даже если блок пары растянут. */
+function pushApartCards(ctx: LayoutContext, layer: number): void {
+  const people = ctx.personsOnLayer(layer).sort((a, b) => a.centerXCells - b.centerXCells);
+  let rightEdge = -Infinity;
+  for (const person of people) {
+    const half = personHalfWidthCells(ctx, person.personId);
+    const overlap = rightEdge - (person.centerXCells - half);
+    if (overlap > 0.05) shiftPersons(ctx, [person.personId], overlap);
+    const placed = ctx.getPlacement(person.personId)!;
+    rightEdge = placed.centerXCells + personHalfWidthCells(ctx, person.personId);
   }
-  return units.sort((a, b) => a.leftEdge - b.leftEdge);
 }
 
 /**
@@ -249,6 +253,7 @@ export function finalizeBranchAlignment(ctx: LayoutContext): void {
     alignChildrenUnderParentBonds(ctx);
     if (!spread) break;
   }
+  for (const layer of layers) pushApartCards(ctx, layer);
 }
 
 /** Центрировать пары над детьми без сдвига веток (только локальная пара). */
