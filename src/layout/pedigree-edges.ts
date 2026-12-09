@@ -1,5 +1,7 @@
 import type { LayoutEdge, LayoutNode, Project, Union } from '../types';
 import type { GraphPersonNode, GraphResult } from './graph-builder';
+import { CARD_H_FULL } from './card-dimensions';
+import { layerStep } from './layout-grid';
 import { formatMarriageDates } from '../models/person-utils';
 import {
   getCoupleBondGeometry,
@@ -28,6 +30,13 @@ function sortPartners(nodes: LayoutNode[], project: Project): LayoutNode[] {
 
 function sortChildren(nodes: LayoutNode[]): LayoutNode[] {
   return [...nodes].sort((a, b) => a.x - b.x);
+}
+
+/** Горизонталь детей остаётся в зазоре над карточками, не пересекая фото и чужие браки. */
+function generationBusY(bondY: number, stemStartY: number): number {
+  const photoTop = bondY + layerStep(1) - CARD_H_FULL;
+  const y = Math.min(stemStartY + 12, photoTop - 6);
+  return snapEdgeCoord(Math.max(stemStartY, y));
 }
 
 /** Partners must share a layer — otherwise pedigree lines stretch across the tree. */
@@ -197,7 +206,7 @@ function buildBranchChildConnector(
     unionRecord,
   );
   const childCx = snapEdgeCoord(child.x + child.width / 2);
-  const forkY = snapEdgeCoord(stemStartY + (child.y - stemStartY) * 0.45);
+  const forkY = generationBusY(bondY, stemStartY);
   const stemTopY = snapEdgeCoord(bondY);
   const stemBottomY = snapEdgeCoord(stemStartY);
   const midSnap = snapEdgeCoord(midX);
@@ -246,8 +255,7 @@ function buildFamilyConnector(
     project,
     union,
   );
-  const childTop = Math.min(...sortedChildren.map((c) => c.y));
-  const forkY = snapEdgeCoord(stemStartY + (childTop - stemStartY) * 0.55);
+  const forkY = generationBusY(bondY, stemStartY);
   const stemTopY = snapEdgeCoord(bondY);
   const stemBottomY = snapEdgeCoord(stemStartY);
   const midSnap = snapEdgeCoord(midX);

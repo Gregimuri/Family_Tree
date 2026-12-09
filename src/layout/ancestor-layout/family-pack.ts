@@ -18,6 +18,7 @@ export function layoutFamilyForest(ctx: LayoutContext): void {
     const before = new Set(ctx.placements.keys());
     layoutDescendantTree(ctx, members);
     const fresh = [...ctx.placements.keys()].filter((id) => !before.has(id));
+    if (anchoredToHost(ctx, fresh, before)) continue;
     const box = boxOf(ctx, fresh);
     const host = boxOf(ctx, before);
     if (box && host) shiftIds(ctx, fresh, host.right + COUPLE_GAP_CELLS - box.left);
@@ -199,17 +200,89 @@ function shiftIds(ctx: LayoutContext, ids: Iterable<string>, delta: number): voi
   }
 }
 
-function layoutDescendantTree(ctx: LayoutContext, members: string[]): void {
-  if (members.length === 0 || members.every((id) => ctx.isPlaced(id))) return;
-
-  const groups = childHouseholds(ctx, members).filter((group) => group.some((id) => !ctx.isPlaced(id)));
-  for (const group of groups) layoutDescendantTree(ctx, group);
-
-  if (groups.length === 0) {
-    placeHousehold(ctx, members, 0);
-    return;
+function bloodSiblingIds(ctx: LayoutContext, personId: string): string[] {
+  const layer = layerOf(ctx, personId);
+  const ids = new Set<string>([personId]);
+  for (const uid of ctx.project.persons[personId]?.parentUnionIds ?? []) {
+    const union = ctx.project.unions[uid];
+    if (!union) continue;
+    for (const cid of union.childIds) {
+      if (ctx.personToNode.has(cid) && layerOf(ctx, cid) === layer) ids.add(cid);
+    }
   }
+  return [...ids];
+}
 
+/** Семья человека и ряды братьев/сестёр его и супругов. Этот блок нельзя разрывать. */
+function blockedCluster(ctx: LayoutContext, personId: string): Set<string> {
+  const seeds = new Set<string>(householdOf(ctx, personId));
+  for (const id of [...seeds]) {
+    for (const sib of bloodSiblingIds(ctx, id)) seeds.add(sib);
+  }
+  const result = new Set<string>();
+  for (const id of seeds) {
+    if (!ctx.isPlaced(id)) continue;
+    for (const member of collectSubtree(ctx, householdOf(ctx, id))) result.add(member);
+  }
+  return result;
+}
+
+function outerSide(ctx: LayoutContext, personId: string): 'left' | 'right' {
+  const cluster = blockedCluster(ctx, personId);
+  const box = boxOf(ctx, cluster);
+  const own = boxOf(ctx, collectSubtree(ctx, householdOf(ctx, personId)));
+  if (!box || !own) return 'left';
+  return own.left - box.left <= box.right - own.right ? 'left' : 'right';
+}
+
+function intervalGap(a: { left: number; right: number }, b: { left: number; right: number }): number | null {
+  if (a.right <= b.left) return b.left - a.right;
+  if (b.right <= a.left) return a.left - b.right;
+  return null;
+}
+
+/** Супруг уже стоит вплотную к своим братьям и сёстрам — этот ряд нельзя разрывать. */
+function lockedInSiblingRow(ctx: LayoutContext, group: string[]): boolean {
+  for (const member of group) {
+    if (!ctx.isPlaced(member)) continue;
+    const own = boxOf(ctx, collectSubtree(ctx, householdOf(ctx, member)));
+    if (!own) continue;
+    for (const sib of bloodSiblingIds(ctx, member)) {
+      if (sib === member || !ctx.isPlaced(sib) || group.includes(sib)) continue;
+      const sibBox = boxOf(ctx, collectSubtree(ctx, householdOf(ctx, sib)));
+      if (!sibBox) continue;
+      const gap = intervalGap(own, sibBox);
+      if (gap !== null && gap <= COUPLE_GAP_CELLS + 1) return true;
+    }
+  }
+  return false;
+}
+
+/** Свежая ветка уже пристыкована к стоящим родственникам — её нельзя уносить в сторону. */
+function anchoredToHost(ctx: LayoutContext, fresh: string[], before: Set<string>): boolean {
+  for (const id of fresh) {
+    if (bloodSiblingIds(ctx, id).some((sib) => before.has(sib))) return true;
+    if (householdOf(ctx, id).some((member) => before.has(member))) return true;
+  }
+  return false;
+}
+
+function attachBesideCluster(ctx: LayoutContext, group: string[], anchorId: string): void {
+  const moving = [...collectSubtree(ctx, group)];
+  const movingSet = new Set(moving);
+  const box = boxOf(ctx, moving);
+  const cluster = boxOf(ctx, [...blockedCluster(ctx, anchorId)].filter((id) => !movingSet.has(id)));
+  if (!box || !cluster) return;
+  const gap = intervalGap(box, cluster);
+  if (gap !== null && gap <= COUPLE_GAP_CELLS + 1) return;
+  const side = outerSide(ctx, anchorId);
+  const delta = side === 'left'
+    ? cluster.left - COUPLE_GAP_CELLS - box.right
+    : cluster.right + COUPLE_GAP_CELLS - box.left;
+  shiftIds(ctx, moving, delta);
+}
+
+function packGroupsFromOrigin(ctx: LayoutContext, groups: string[][]): void {
   let cursor = 0;
   for (const group of groups) {
     const ids = [...collectSubtree(ctx, group)];
@@ -219,13 +292,71 @@ function layoutDescendantTree(ctx: LayoutContext, members: string[]): void {
     const placed = boxOf(ctx, ids);
     cursor = (placed?.right ?? cursor) + COUPLE_GAP_CELLS;
   }
+}
 
+function placeParentsOverChildren(ctx: LayoutContext, members: string[], groups: string[][]): void {
   const bloodXs = groups
     .map((group) => ctx.getPlacement(bloodChildId(ctx, members, group))?.centerXCells)
     .filter((x): x is number => x !== undefined);
-  const mid = bloodXs.length > 0 ? (Math.min(...bloodXs) + Math.max(...bloodXs)) / 2 : 0;
-  for (const group of groups) shiftIds(ctx, collectSubtree(ctx, group), -mid);
-  placeHousehold(ctx, members, 0);
+  const bond = bloodXs.length > 0 ? (Math.min(...bloodXs) + Math.max(...bloodXs)) / 2 : 0;
+  if (members.some((id) => ctx.isPlaced(id))) {
+    const current = members
+      .map((id) => ctx.getPlacement(id)?.centerXCells)
+      .filter((x): x is number => x !== undefined);
+    const currentMid = current.length > 0 ? (Math.min(...current) + Math.max(...current)) / 2 : bond;
+    shiftIds(ctx, members.filter((id) => ctx.isPlaced(id)), bond - currentMid);
+    for (const id of members) {
+      if (!ctx.isPlaced(id)) ctx.placePerson(id, bond, { layer: layerOf(ctx, members[0]) });
+    }
+    return;
+  }
+  placeHousehold(ctx, members, bond);
+}
+
+function layoutDescendantTree(ctx: LayoutContext, members: string[]): void {
+  if (members.length === 0 || members.every((id) => ctx.isPlaced(id))) return;
+
+  const groups = childHouseholds(ctx, members);
+  for (const group of groups) {
+    if (group.some((id) => !ctx.isPlaced(id))) layoutDescendantTree(ctx, group);
+  }
+
+  if (groups.length === 0) {
+    placeHousehold(ctx, members, 0);
+    return;
+  }
+
+  const locked = groups.filter((group) => lockedInSiblingRow(ctx, group));
+  if (locked.length === 0) {
+    packGroupsFromOrigin(ctx, groups);
+    const bloodXs = groups
+      .map((group) => ctx.getPlacement(bloodChildId(ctx, members, group))?.centerXCells)
+      .filter((x): x is number => x !== undefined);
+    const mid = bloodXs.length > 0 ? (Math.min(...bloodXs) + Math.max(...bloodXs)) / 2 : 0;
+    for (const group of groups) shiftIds(ctx, collectSubtree(ctx, group), -mid);
+    placeHousehold(ctx, members, 0);
+    return;
+  }
+
+  for (const group of groups) {
+    if (locked.includes(group)) continue;
+    let anchor = locked[0];
+    const index = groups.indexOf(group);
+    for (let step = 1; step < groups.length; step++) {
+      const left = groups[index - step];
+      const right = groups[index + step];
+      if (left && locked.includes(left)) {
+        anchor = left;
+        break;
+      }
+      if (right && locked.includes(right)) {
+        anchor = right;
+        break;
+      }
+    }
+    attachBesideCluster(ctx, group, bloodChildId(ctx, members, anchor));
+  }
+  placeParentsOverChildren(ctx, members, groups);
 }
 
 function arrangeAroundAnchor(ctx: LayoutContext, childIds: string[], anchorId: string): void {
@@ -244,25 +375,10 @@ function arrangeAroundAnchor(ctx: LayoutContext, childIds: string[], anchorId: s
 
   const anchorIndex = groups.findIndex((group) => group.some((id) => anchorKey.has(id)));
   if (anchorIndex < 0) return;
-  const anchorBox = boxOf(ctx, collectSubtree(ctx, anchorGroup));
-  if (!anchorBox) return;
-
-  let edge = anchorBox.left;
-  for (let index = anchorIndex - 1; index >= 0; index--) {
-    const ids = [...collectSubtree(ctx, groups[index])].filter((id) => !anchorKey.has(id));
-    const box = boxOf(ctx, ids);
-    if (!box) continue;
-    shiftIds(ctx, ids, edge - COUPLE_GAP_CELLS - box.right);
-    edge = boxOf(ctx, ids)?.left ?? edge;
-  }
-
-  edge = anchorBox.right;
-  for (let index = anchorIndex + 1; index < groups.length; index++) {
-    const ids = [...collectSubtree(ctx, groups[index])].filter((id) => !anchorKey.has(id));
-    const box = boxOf(ctx, ids);
-    if (!box) continue;
-    shiftIds(ctx, ids, edge + COUPLE_GAP_CELLS - box.left);
-    edge = boxOf(ctx, ids)?.right ?? edge;
+  const anchorPerson = groups[anchorIndex].find((id) => anchorKey.has(id)) ?? anchorId;
+  for (let index = 0; index < groups.length; index++) {
+    if (index === anchorIndex || lockedInSiblingRow(ctx, groups[index])) continue;
+    attachBesideCluster(ctx, groups[index], anchorPerson);
   }
 }
 
@@ -336,6 +452,7 @@ function placeDisconnected(ctx: LayoutContext): void {
     const before = new Set(ctx.placements.keys());
     layoutDescendantTree(ctx, members);
     const fresh = [...ctx.placements.keys()].filter((id) => !before.has(id));
+    if (anchoredToHost(ctx, fresh, before)) continue;
     const box = boxOf(ctx, fresh);
     const host = boxOf(ctx, before);
     if (box && host) shiftIds(ctx, fresh, host.right + COUPLE_GAP_CELLS - box.left);
