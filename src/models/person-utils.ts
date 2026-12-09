@@ -124,14 +124,14 @@ function gregorianDateParts(date: DateValue): DateValue {
 export function ageBetweenDates(birth: DateValue, end: DateValue): number | null {
   const birthCivil = gregorianDateParts(birth);
   const endCivil = gregorianDateParts(end);
-  if (!birthCivil.year || !endCivil.year) return null;
+  const birthYear = birthCivil.year;
+  const endYear = endCivil.year;
+  if (!birthYear || !endYear) return null;
   const bMonth = birthCivil.month ?? 1;
   const bDay = birthCivil.day ?? 1;
   const eMonth = endCivil.month ?? 12;
   const eDay = endCivil.day ?? (endCivil.month ? 1 : 31);
-  birth = birthCivil;
-  end = endCivil;
-  let age = end.year - birth.year;
+  let age = endYear - birthYear;
   if (eMonth < bMonth || (eMonth === bMonth && eDay < bDay)) age -= 1;
   return age >= 0 ? age : null;
 }
