@@ -42,7 +42,7 @@ function getEdgeBounds(edges: LayoutEdge[]): LayoutResult['bounds'] | null {
       const start = edge.points[0];
       const end = edge.points[edge.points.length - 1];
       const labelX = (start.x + end.x) / 2;
-      const bondY = (start.y + end.y) / 2;
+      const bondY = Math.max(...edge.points.map((p) => p.y));
       const labelTop = marriageLabelTopY(bondY);
       const labelBottom = labelTop + MARRIAGE_BOND_LABEL_HEIGHT;
       minY = Math.min(minY, bondY - MARRIAGE_BOND_LABEL_GAP);

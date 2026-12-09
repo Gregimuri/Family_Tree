@@ -8,6 +8,7 @@ import {
 import { normalizeCardFields } from './defaults';
 import { migrateProjectResidences } from './residences';
 import { createId } from '../utils/create-id';
+import { julianToGregorian } from '../utils/julian-calendar';
 
 export function formatPersonName(person: Person, useNickname = false): string {
   if (useNickname && person.nickname && person.nicknamePriority) {
@@ -113,13 +114,23 @@ export function calcAge(person: Person, atYear = new Date().getFullYear()): numb
   return ageBetweenDates(birth, end);
 }
 
+function gregorianDateParts(date: DateValue): DateValue {
+  if (!date.julian || !date.year || !date.month || !date.day) return date;
+  const converted = julianToGregorian(date.day, date.month, date.year);
+  return { ...date, day: converted.day, month: converted.month, year: converted.year };
+}
+
 /** Full years between two dates; partial months/days reduce age by one. */
 export function ageBetweenDates(birth: DateValue, end: DateValue): number | null {
-  if (!birth.year || !end.year) return null;
-  const bMonth = birth.month ?? 1;
-  const bDay = birth.day ?? 1;
-  const eMonth = end.month ?? 12;
-  const eDay = end.day ?? (end.month ? 1 : 31);
+  const birthCivil = gregorianDateParts(birth);
+  const endCivil = gregorianDateParts(end);
+  if (!birthCivil.year || !endCivil.year) return null;
+  const bMonth = birthCivil.month ?? 1;
+  const bDay = birthCivil.day ?? 1;
+  const eMonth = endCivil.month ?? 12;
+  const eDay = endCivil.day ?? (endCivil.month ? 1 : 31);
+  birth = birthCivil;
+  end = endCivil;
   let age = end.year - birth.year;
   if (eMonth < bMonth || (eMonth === bMonth && eDay < bDay)) age -= 1;
   return age >= 0 ? age : null;

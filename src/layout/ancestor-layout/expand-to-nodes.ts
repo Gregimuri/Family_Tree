@@ -23,7 +23,7 @@ export function expandToLayoutNodes(ctx: LayoutContext, project: Project): Layou
       ? getCardDimensions(project, person, settings, scale)
       : { w: 120 * scale, h: 110 * scale };
 
-    const centerXPx = placement.centerXCells * CARD_GRID_CELL * scale;
+    const centerXPx = placement.centerXCells * CARD_GRID_CELL;
     const centerYPx = placement.layer * LAYER_GAP;
 
     nodes.push({

@@ -1,63 +1,58 @@
 import type { DateValue } from '../types';
 
-/** Gregorian → Julian (Russia: switch 1918-02-14 → 1918-02-01). */
-export function gregorianToJulian(day: number, month: number, year: number): { day: number; month: number; year: number } {
+function gregorianToJdn(day: number, month: number, year: number): number {
   const a = Math.floor((14 - month) / 12);
   const y = year + 4800 - a;
   const m = month + 12 * a - 3;
-  let jdn =
+  return (
     day +
     Math.floor((153 * m + 2) / 5) +
     365 * y +
     Math.floor(y / 4) -
     Math.floor(y / 100) +
     Math.floor(y / 400) -
-    32045;
-
-  if (year < 1582 || (year === 1582 && (month < 10 || (month === 10 && day < 15)))) {
-    jdn += 0;
-  } else {
-    jdn -= 13;
-  }
-
-  const f = jdn + 1401 + Math.floor((4 * jdn + 274277) / 146097) * 3 / 4 - 38;
-  const e = 4 * f + 3;
-  const g = Math.floor((e % 1461) / 4);
-  const h = 5 * g + 2;
-  const jd = Math.floor((h % 153) / 5) + 1;
-  const jm = ((Math.floor(h / 153) + 2) % 12) + 1;
-  const jy = Math.floor(e / 1461) - 4716 + Math.floor((14 - jm) / 12);
-
-  return { day: jd, month: jm, year: jy };
+    32045
+  );
 }
 
-/** Julian → Gregorian. */
-export function julianToGregorian(day: number, month: number, year: number): { day: number; month: number; year: number } {
+function julianToJdn(day: number, month: number, year: number): number {
   const a = Math.floor((14 - month) / 12);
   const y = year + 4800 - a;
   const m = month + 12 * a - 3;
-  let jdn =
-    day +
-    Math.floor((153 * m + 2) / 5) +
-    365 * y +
-    Math.floor(y / 4) -
-    32083;
+  return day + Math.floor((153 * m + 2) / 5) + 365 * y + Math.floor(y / 4) - 32083;
+}
 
-  if (year < 1582 || (year === 1582 && (month < 10 || (month === 10 && day < 5)))) {
-    jdn += 0;
-  } else {
-    jdn += 13;
-  }
-
-  const f = jdn + 1401 + Math.floor((4 * jdn + 274277) / 146097) * 3 / 4 - 38;
+function jdnToJulian(jdn: number): { day: number; month: number; year: number } {
+  const f = jdn + 1401;
   const e = 4 * f + 3;
   const g = Math.floor((e % 1461) / 4);
   const h = 5 * g + 2;
-  const gd = Math.floor((h % 153) / 5) + 1;
-  const gm = ((Math.floor(h / 153) + 2) % 12) + 1;
-  const gy = Math.floor(e / 1461) - 4716 + Math.floor((14 - gm) / 12);
+  const day = Math.floor((h % 153) / 5) + 1;
+  const month = ((Math.floor(h / 153) + 2) % 12) + 1;
+  const year = Math.floor(e / 1461) - 4716 + Math.floor((14 - month) / 12);
+  return { day, month, year };
+}
 
-  return { day: gd, month: gm, year: gy };
+function jdnToGregorian(jdn: number): { day: number; month: number; year: number } {
+  const century = Math.floor((4 * jdn + 274277) / 146097);
+  const f = jdn + 1401 + Math.floor((century * 3) / 4) - 38;
+  const e = 4 * f + 3;
+  const g = Math.floor((e % 1461) / 4);
+  const h = 5 * g + 2;
+  const day = Math.floor((h % 153) / 5) + 1;
+  const month = ((Math.floor(h / 153) + 2) % 12) + 1;
+  const year = Math.floor(e / 1461) - 4716 + Math.floor((14 - month) / 12);
+  return { day, month, year };
+}
+
+/** Gregorian calendar date → Julian calendar date. */
+export function gregorianToJulian(day: number, month: number, year: number): { day: number; month: number; year: number } {
+  return jdnToJulian(gregorianToJdn(day, month, year));
+}
+
+/** Julian calendar date → Gregorian calendar date. */
+export function julianToGregorian(day: number, month: number, year: number): { day: number; month: number; year: number } {
+  return jdnToGregorian(julianToJdn(day, month, year));
 }
 
 export function convertDateCalendar(date: DateValue, toJulian: boolean): DateValue {
