@@ -601,27 +601,130 @@ function householdsOnLayer(ctx: LayoutContext, layer: number): string[][] {
   return units;
 }
 
-/** Стопка, сидящая в одной точке, встаёт в ряд вокруг этой точки. Потомки остаются на месте. */
+/** Дети, которые стоят прямо под семьёй, и супруги этих детей. */
+function underColumn(ctx: LayoutContext, unit: string[], box: { left: number; right: number }): string[] {
+  const moving = new Set(unit);
+  const queue = [...unit];
+  const seen = new Set(unit);
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    const layer = layerOf(ctx, id);
+    const person = ctx.project.persons[id];
+    if (!person) continue;
+    for (const uid of person.unionIds) {
+      const union = ctx.project.unions[uid];
+      if (!union?.partnerIds.includes(id)) continue;
+      for (const cid of union.childIds) {
+        if (!ctx.personToNode.has(cid) || seen.has(cid) || layerOf(ctx, cid) <= layer) continue;
+        const x = ctx.getPlacement(cid)?.centerXCells;
+        if (x === undefined || x < box.left - 0.5 || x > box.right + 0.5) continue;
+        seen.add(cid);
+        moving.add(cid);
+        queue.push(cid);
+        for (const spouse of householdOf(ctx, cid)) {
+          if (seen.has(spouse)) continue;
+          seen.add(spouse);
+          moving.add(spouse);
+        }
+      }
+    }
+  }
+  return [...moving];
+}
+
+function parentBox(ctx: LayoutContext, unit: string[]): { left: number; right: number } | null {
+  const layer = layerOf(ctx, unit[0]);
+  const parents = new Set<string>();
+  for (const id of unit) {
+    for (const uid of ctx.project.persons[id]?.parentUnionIds ?? []) {
+      for (const pid of ctx.project.unions[uid]?.partnerIds ?? []) {
+        if (!ctx.isPlaced(pid) || layerOf(ctx, pid) !== layer - 1) continue;
+        for (const member of householdOf(ctx, pid)) parents.add(member);
+      }
+    }
+  }
+  return parents.size > 0 ? boxOf(ctx, parents) : null;
+}
+
+function standsUnderParents(ctx: LayoutContext, unit: string[]): boolean {
+  const box = parentBox(ctx, unit);
+  if (!box) return false;
+  return unit.some((id) => {
+    const x = ctx.getPlacement(id)?.centerXCells;
+    return x !== undefined && x >= box.left - 0.5 && x <= box.right + 0.5;
+  });
+}
+
+/** Стопка встаёт в ряд. Кто уже стоит под своими родителями, остаётся на месте. */
 function spreadPile(ctx: LayoutContext, group: string[][]): void {
   if (group.length < 2) return;
   const boxes = group.map((unit) => boxOf(ctx, unit)!);
-  const mid = (boxes[0].left + boxes[boxes.length - 1].right) / 2;
-  let width = 0;
-  for (let i = 0; i < boxes.length; i++) {
-    width += boxes[i].right - boxes[i].left;
-    if (i > 0) width += COUPLE_GAP_CELLS;
+  const columns = group.map((unit, index) => underColumn(ctx, unit, boxes[index]));
+  const members = new Set(group.flat());
+  const claims = new Map<string, number>();
+  for (const column of columns) {
+    for (const id of column) {
+      if (members.has(id)) continue;
+      claims.set(id, (claims.get(id) ?? 0) + 1);
+    }
   }
-  let cursor = mid - width / 2;
+  const anchored = group.map((unit) => standsUnderParents(ctx, unit));
+  const anchorIndex = anchored.findIndex(Boolean);
+  const anchorCount = anchored.filter(Boolean).length;
+  const widths = boxes.map((box) => box.right - box.left);
+  const deltas = group.map(() => 0);
+
+  if (anchorCount === 1) {
+    let cursor = boxes[anchorIndex].left;
+    for (let i = anchorIndex - 1; i >= 0; i--) {
+      cursor -= COUPLE_GAP_CELLS + widths[i];
+      deltas[i] = cursor - boxes[i].left;
+    }
+    cursor = boxes[anchorIndex].right + COUPLE_GAP_CELLS;
+    for (let i = anchorIndex + 1; i < group.length; i++) {
+      deltas[i] = cursor - boxes[i].left;
+      cursor += widths[i] + COUPLE_GAP_CELLS;
+    }
+  } else {
+    const mid = (boxes[0].left + boxes[boxes.length - 1].right) / 2;
+    let width = 0;
+    for (let i = 0; i < widths.length; i++) {
+      width += widths[i];
+      if (i > 0) width += COUPLE_GAP_CELLS;
+    }
+    let cursor = mid - width / 2;
+    for (let i = 0; i < group.length; i++) {
+      deltas[i] = cursor - boxes[i].left;
+      cursor += widths[i] + COUPLE_GAP_CELLS;
+    }
+  }
+
   for (let i = 0; i < group.length; i++) {
-    const delta = cursor - boxes[i].left;
-    if (Math.abs(delta) > 0.05) shiftIds(ctx, group[i], delta);
-    cursor += boxes[i].right - boxes[i].left + COUPLE_GAP_CELLS;
+    if (Math.abs(deltas[i]) < 0.05) continue;
+    const moving = columns[i].filter((id) => members.has(id) || claims.get(id) === 1);
+    shiftIds(ctx, moving, deltas[i]);
+    if (anchorCount > 1 && anchored[i]) {
+      const parents = parentBox(ctx, group[i]);
+      if (!parents) continue;
+      const layer = layerOf(ctx, group[i][0]);
+      const ids = new Set<string>();
+      for (const id of group[i]) {
+        for (const uid of ctx.project.persons[id]?.parentUnionIds ?? []) {
+          for (const pid of ctx.project.unions[uid]?.partnerIds ?? []) {
+            if (ctx.isPlaced(pid) && layerOf(ctx, pid) === layer - 1) {
+              for (const member of householdOf(ctx, pid)) ids.add(member);
+            }
+          }
+        }
+      }
+      shiftIds(ctx, ids, deltas[i]);
+    }
   }
 }
 
 /**
  * Стопка семей, севших в одну точку, разъезжается вокруг этой точки.
- * Уже разведённый ряд и потомки не двигаются, поэтому линии к детям не растягиваются.
+ * Дети, стоящие под семьёй, едут вместе с ней.
  */
 function packWithoutOverlap(ctx: LayoutContext): void {
   const layers = [...new Set([...ctx.placements.values()].map((p) => p.layer))].sort((a, b) => a - b);
@@ -645,7 +748,7 @@ function packWithoutOverlap(ctx: LayoutContext): void {
     if (cluster.length > 0) clusters.push(cluster);
 
     for (const group of clusters) spreadPile(ctx, group);
-    }
+  }
 }
 
 function separateTouchingCards(ctx: LayoutContext): void {
