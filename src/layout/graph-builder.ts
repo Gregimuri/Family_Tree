@@ -418,6 +418,8 @@ export function buildGraph(
     syncAllFamilyLinks();
   }
 
+  assignLayersFromKinship();
+
   return { nodes, edges, personToNode };
 
   function getPersonNode(personId: string) {
@@ -538,6 +540,94 @@ export function buildGraph(
           if (childGraphNode) childGraphNode.parentUnionId = childGraphNode.parentUnionId ?? unionId;
         }
       }
+    }
+  }
+
+  /**
+   * Поколения считаются от старших в каждой семье, затем сдвигаются так,
+   * чтобы центральная персона оказалась на слое 0. Смена центра не меняет
+   * взаимное положение карточек.
+   */
+  function assignLayersFromKinship() {
+    const links = (id: string): { id: string; delta: number }[] => {
+      const person = project.persons[id];
+      const out: { id: string; delta: number }[] = [];
+      if (!person) return out;
+      const add = (otherId: string, delta: number) => {
+        if (otherId !== id && personToNode.has(otherId)) out.push({ id: otherId, delta });
+      };
+      for (const uid of person.unionIds) {
+        const union = project.unions[uid];
+        if (!union?.partnerIds.includes(id)) continue;
+        for (const pid of union.partnerIds) add(pid, 0);
+        for (const cid of union.childIds) add(cid, 1);
+      }
+      for (const uid of person.parentUnionIds) {
+        const union = project.unions[uid];
+        if (!union) continue;
+        for (const pid of union.partnerIds) add(pid, -1);
+        for (const cid of union.childIds) add(cid, 0);
+      }
+      return out;
+    };
+
+    const ids = [...personToNode.keys()].sort();
+    const seen = new Set<string>();
+    const layerByPerson = new Map<string, number>();
+
+    for (const start of ids) {
+      if (seen.has(start)) continue;
+      const component: string[] = [];
+      const stack = [start];
+      while (stack.length > 0) {
+        const id = stack.pop()!;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        component.push(id);
+        for (const link of links(id)) {
+          if (!seen.has(link.id)) stack.push(link.id);
+        }
+      }
+
+      const roots = component.filter((id) => {
+        const person = project.persons[id];
+        if (!person) return false;
+        return !person.parentUnionIds.some((uid) =>
+          (project.unions[uid]?.partnerIds ?? []).some((pid) => personToNode.has(pid)),
+        );
+      });
+      const root = [...(roots.length > 0 ? roots : component)].sort((a, b) => {
+        const ay = project.persons[a]?.birth?.date?.year ?? 9999;
+        const by = project.persons[b]?.birth?.date?.year ?? 9999;
+        if (ay !== by) return ay - by;
+        return a < b ? -1 : a > b ? 1 : 0;
+      })[0];
+
+      layerByPerson.set(root, 0);
+      const queue = [root];
+      while (queue.length > 0) {
+        const id = queue.shift()!;
+        const base = layerByPerson.get(id) ?? 0;
+        for (const link of links(id)) {
+          if (layerByPerson.has(link.id)) continue;
+          layerByPerson.set(link.id, base + link.delta);
+          queue.push(link.id);
+        }
+      }
+      for (const id of component) {
+        if (!layerByPerson.has(id)) layerByPerson.set(id, 0);
+      }
+    }
+
+    const centerId =
+      startPersonId ??
+      (startUnionId
+        ? project.unions[startUnionId]?.partnerIds.find((id) => layerByPerson.has(id))
+        : undefined);
+    const shift = centerId ? (layerByPerson.get(centerId) ?? 0) : 0;
+    for (const [personId, layer] of layerByPerson) {
+      const node = getPersonNode(personId);
+      if (node) node.layer = layer - shift;
     }
   }
 }

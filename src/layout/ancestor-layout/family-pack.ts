@@ -12,16 +12,40 @@ const PITCH = CARD_WIDTH_CELLS + COUPLE_GAP_CELLS;
  * родители над серединой своих детей, чужие ветки не наезжают.
  */
 export function layoutFamilyForest(ctx: LayoutContext): void {
-  const focusId = ctx.personToNode.has(ctx.focusPersonId)
-    ? ctx.focusPersonId
-    : [...ctx.personToNode.keys()][0];
-  if (!focusId) return;
-
-  layoutDescendantTree(ctx, householdOf(ctx, focusId));
+  for (const seed of rootSeeds(ctx)) {
+    if (ctx.isPlaced(seed)) continue;
+    const members = householdOf(ctx, seed);
+    const before = new Set(ctx.placements.keys());
+    layoutDescendantTree(ctx, members);
+    const fresh = [...ctx.placements.keys()].filter((id) => !before.has(id));
+    const box = boxOf(ctx, fresh);
+    const host = boxOf(ctx, before);
+    if (box && host) shiftIds(ctx, fresh, host.right + COUPLE_GAP_CELLS - box.left);
+  }
   attachAncestors(ctx);
   placeDisconnected(ctx);
   recenterParents(ctx);
   separateTouchingCards(ctx);
+}
+
+/** Старшие в видимом графе. Порядок не зависит от центральной персоны. */
+function rootSeeds(ctx: LayoutContext): string[] {
+  const hasVisibleParent = (id: string): boolean => {
+    const layer = layerOf(ctx, id);
+    for (const uid of ctx.project.persons[id]?.parentUnionIds ?? []) {
+      const partners = ctx.project.unions[uid]?.partnerIds ?? [];
+      if (partners.some((pid) => ctx.personToNode.has(pid) && layerOf(ctx, pid) === layer - 1)) return true;
+    }
+    return false;
+  };
+  const roots = [...ctx.personToNode.keys()].filter((id) => !hasVisibleParent(id));
+  const seeds = roots.length > 0 ? roots : [...ctx.personToNode.keys()];
+  return seeds.sort((a, b) => {
+    const ay = ctx.project.persons[a]?.birth?.date?.year ?? 9999;
+    const by = ctx.project.persons[b]?.birth?.date?.year ?? 9999;
+    if (ay !== by) return ay - by;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
 }
 
 function layerOf(ctx: LayoutContext, personId: string): number {
@@ -222,21 +246,6 @@ function arrangeAroundAnchor(ctx: LayoutContext, childIds: string[], anchorId: s
   if (anchorIndex < 0) return;
   const anchorBox = boxOf(ctx, collectSubtree(ctx, anchorGroup));
   if (!anchorBox) return;
-
-  const focusHousehold = new Set(householdOf(ctx, ctx.focusPersonId));
-  const keepFocusOnTheLeft = anchorGroup.some((id) => focusHousehold.has(id));
-  if (keepFocusOnTheLeft) {
-    let edge = anchorBox.right;
-    for (let index = 0; index < groups.length; index++) {
-      if (index === anchorIndex) continue;
-      const ids = [...collectSubtree(ctx, groups[index])].filter((id) => !anchorKey.has(id));
-      const box = boxOf(ctx, ids);
-      if (!box) continue;
-      shiftIds(ctx, ids, edge + COUPLE_GAP_CELLS - box.left);
-      edge = boxOf(ctx, ids)?.right ?? edge;
-    }
-    return;
-  }
 
   let edge = anchorBox.left;
   for (let index = anchorIndex - 1; index >= 0; index--) {

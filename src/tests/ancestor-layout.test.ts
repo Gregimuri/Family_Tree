@@ -428,4 +428,66 @@ describe('ancestor layout engine', () => {
       expect(Math.abs(node.x)).toBeLessThan(4000);
     }
   });
+
+  it('does not change relative positions when the center person changes', () => {
+    const project = createEmptyProject();
+    const people: { id: string; gender: 'male' | 'female'; year: number }[] = [
+      { id: 'pgf', gender: 'male', year: 1900 },
+      { id: 'pgm', gender: 'female', year: 1902 },
+      { id: 'f', gender: 'male', year: 1930 },
+      { id: 'm', gender: 'female', year: 1932 },
+      { id: 'older', gender: 'male', year: 1955 },
+      { id: 'c', gender: 'female', year: 1960 },
+      { id: 'younger', gender: 'male', year: 1964 },
+      { id: 'spouse', gender: 'male', year: 1958 },
+    ];
+    for (const person of people) {
+      project.persons[person.id] = createEmptyPerson({
+        id: person.id,
+        gender: person.gender,
+        givenName: person.id,
+        birth: { date: { year: person.year } },
+      });
+    }
+    project.unions = {
+      ff: { id: 'ff', partnerIds: ['pgf', 'pgm'], childIds: ['f'] },
+      fc: { id: 'fc', partnerIds: ['f', 'm'], childIds: ['older', 'c', 'younger'] },
+      cu: { id: 'cu', partnerIds: ['c', 'spouse'], childIds: [] },
+    };
+    project.persons.pgf.unionIds = ['ff'];
+    project.persons.pgm.unionIds = ['ff'];
+    project.persons.f.parentUnionIds = ['ff'];
+    project.persons.f.unionIds = ['fc'];
+    project.persons.m.unionIds = ['fc'];
+    project.persons.older.parentUnionIds = ['fc'];
+    project.persons.c.parentUnionIds = ['fc'];
+    project.persons.c.unionIds = ['cu'];
+    project.persons.younger.parentUnionIds = ['fc'];
+    project.persons.spouse.unionIds = ['cu'];
+    project.viewSettings = { ...project.viewSettings, showAllPersons: true };
+
+    const relative = (centerId: string) => {
+      const layout = buildLayout({ ...project, center: { type: 'person', id: centerId } });
+      const origin = layout.nodes.find((n) => n.personId === 'c')!;
+      const ox = origin.x + origin.width / 2;
+      const oy = origin.y + origin.height;
+      return new Map(
+        layout.nodes
+          .filter((n) => n.personId)
+          .map((n) => [
+            n.personId!,
+            {
+              x: Math.round(n.x + n.width / 2 - ox),
+              y: Math.round(n.y + n.height - oy),
+            },
+          ]),
+      );
+    };
+
+    const fromChild = relative('c');
+    const fromSibling = relative('older');
+    const fromGrandparent = relative('pgf');
+    expect(fromSibling).toEqual(fromChild);
+    expect(fromGrandparent).toEqual(fromChild);
+  });
 });
