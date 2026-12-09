@@ -4,7 +4,8 @@ import type { LayoutNode } from '../types';
 /** Стандартный зазор в клетках сетки (как на эталонной схеме). */
 export const GRID_CELLS_COUPLE = 2;
 export const GRID_CELLS_SIBLING = 2;
-export const GRID_CELLS_GENERATION = 2;
+/** Под карточкой с фото до следующего поколения: подпись брака и ствол. */
+export const GRID_CELLS_GENERATION = 3;
 export const GRID_CELLS_UNIT = 2;
 export const GRID_CELLS_MIN = 2;
 
@@ -28,7 +29,7 @@ export function generationGap(scale = 1): number {
   return gridPixels(GRID_CELLS_GENERATION, scale);
 }
 
-/** Шаг между центрами поколений: высота карточки + 2 клетки. */
+/** Шаг между нижними краями поколений: высота карточки с фото + 3 клетки. */
 export function layerStep(scale = 1): number {
   return CARD_H_FULL * scale + generationGap(scale);
 }
@@ -48,10 +49,10 @@ export function snapUnitCenterToGrid(centerX: number, scale = 1): number {
   return Math.round(centerX / g) * g;
 }
 
-/** Y по слою pedigree; X не меняем (сохраняем выравнивание блоков). */
+/** Нижние края поколения на одной линии. Карточка с фото выше текстовой. */
 export function enforcePedigreeLayerY(nodes: LayoutNode[], layerGap = layerStep(1)): void {
   for (const node of nodes) {
-    const centerY = node.layer * layerGap;
-    node.y = centerY - node.height / 2;
+    const bottom = node.layer * layerGap;
+    node.y = bottom - node.height;
   }
 }

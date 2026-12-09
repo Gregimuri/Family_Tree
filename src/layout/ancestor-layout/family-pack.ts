@@ -1,0 +1,378 @@
+import type { LayoutContext } from './layout-context';
+import { sortPartnersMaleLeft } from './layout-context';
+import { CARD_WIDTH_CELLS, COUPLE_GAP_CELLS } from './grid-math';
+import { personHalfWidthCells } from './subtree-shift';
+import { sortChildrenByAge } from '../../models/person-utils';
+
+const PITCH = CARD_WIDTH_CELLS + COUPLE_GAP_CELLS;
+
+/**
+ * Авторасположение как на эталонной схеме:
+ * супруги вплотную (2 клетки), братья и сёстры подряд,
+ * родители над серединой своих детей, чужие ветки не наезжают.
+ */
+export function layoutFamilyForest(ctx: LayoutContext): void {
+  const focusId = ctx.personToNode.has(ctx.focusPersonId)
+    ? ctx.focusPersonId
+    : [...ctx.personToNode.keys()][0];
+  if (!focusId) return;
+
+  layoutDescendantTree(ctx, householdOf(ctx, focusId));
+  attachAncestors(ctx);
+  placeDisconnected(ctx);
+  recenterParents(ctx);
+  separateTouchingCards(ctx);
+}
+
+function layerOf(ctx: LayoutContext, personId: string): number {
+  return ctx.graphNode(personId)?.layer ?? 0;
+}
+
+function householdOf(ctx: LayoutContext, personId: string): string[] {
+  const layer = layerOf(ctx, personId);
+  const seen = new Set<string>();
+  const queue = [personId];
+  const members: string[] = [];
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    if (seen.has(id) || !ctx.personToNode.has(id) || layerOf(ctx, id) !== layer) continue;
+    seen.add(id);
+    members.push(id);
+    const person = ctx.project.persons[id];
+    if (!person) continue;
+    for (const uid of person.unionIds) {
+      const partners = ctx.project.unions[uid]?.partnerIds ?? [];
+      if (!partners.includes(id)) continue;
+      for (const pid of partners) {
+        if (!seen.has(pid)) queue.push(pid);
+      }
+    }
+  }
+  return members.length > 0 ? members : [personId];
+}
+
+function marriageKey(ctx: LayoutContext, pivotId: string, partnerId: string): number {
+  for (const uid of ctx.project.persons[pivotId]?.unionIds ?? []) {
+    const union = ctx.project.unions[uid];
+    if (!union?.partnerIds.includes(partnerId)) continue;
+    const year = union.marriageStart?.year ?? 9999;
+    const month = union.marriageStart?.month ?? 0;
+    const day = union.marriageStart?.day ?? 0;
+    return year * 10000 + month * 100 + day;
+  }
+  return 99999999;
+}
+
+function orderHousehold(ctx: LayoutContext, members: string[]): string[] {
+  if (members.length <= 2) return sortPartnersMaleLeft(members, ctx.project);
+  const males = members.filter((id) => ctx.project.persons[id]?.gender === 'male');
+  const females = members.filter((id) => ctx.project.persons[id]?.gender !== 'male');
+  const byMarriage = (ids: string[], pivotId: string) =>
+    [...ids].sort((a, b) => marriageKey(ctx, pivotId, a) - marriageKey(ctx, pivotId, b));
+
+  if (males.length === 1 && females.length >= 1) {
+    return [males[0], ...byMarriage(females, males[0])];
+  }
+  if (females.length === 1 && males.length > 1) {
+    const husbands = byMarriage(males, females[0]);
+    const left: string[] = [];
+    const right: string[] = [];
+    husbands.forEach((id, index) => (index % 2 === 0 ? left : right).push(id));
+    return [...left.reverse(), females[0], ...right];
+  }
+  return sortPartnersMaleLeft(members, ctx.project);
+}
+
+function placeHousehold(ctx: LayoutContext, members: string[], bond: number, bondMembers?: string[]): void {
+  const ordered = orderHousehold(ctx, members);
+  const layer = layerOf(ctx, ordered[0]);
+  const local = new Map<string, number>();
+  ordered.forEach((id, index) => local.set(id, index * PITCH));
+  const ref = (bondMembers ?? ordered).filter((id) => local.has(id));
+  const refXs = ref.map((id) => local.get(id)!);
+  const refMid = refXs.length > 0 ? (Math.min(...refXs) + Math.max(...refXs)) / 2 : 0;
+  const shift = bond - refMid;
+  for (const id of ordered) {
+    ctx.placePerson(id, local.get(id)! + shift, { layer });
+  }
+}
+
+function childrenOf(ctx: LayoutContext, parentIds: string[], parentLayer: number): string[] {
+  const ids = new Set<string>();
+  for (const pid of parentIds) {
+    for (const uid of ctx.project.persons[pid]?.unionIds ?? []) {
+      for (const cid of ctx.project.unions[uid]?.childIds ?? []) {
+        if (!ctx.personToNode.has(cid) || layerOf(ctx, cid) !== parentLayer + 1) continue;
+        ids.add(cid);
+      }
+    }
+  }
+  return sortChildrenByAge(ids.size ? [...ids].map((id) => ctx.project.persons[id]!).filter(Boolean) : []).map(
+    (person) => person.id,
+  );
+}
+
+function childHouseholds(ctx: LayoutContext, parentIds: string[]): string[][] {
+  const parentLayer = layerOf(ctx, parentIds[0]);
+  const seen = new Set<string>();
+  const groups: string[][] = [];
+  for (const cid of childrenOf(ctx, parentIds, parentLayer)) {
+    if (seen.has(cid)) continue;
+    const group = householdOf(ctx, cid);
+    group.forEach((id) => seen.add(id));
+    groups.push(group);
+  }
+  return groups;
+}
+
+function bloodChildId(ctx: LayoutContext, parentIds: string[], household: string[]): string {
+  const parentLayer = layerOf(ctx, parentIds[0]);
+  const children = new Set(childrenOf(ctx, parentIds, parentLayer));
+  return household.find((id) => children.has(id)) ?? household[0];
+}
+
+function collectSubtree(ctx: LayoutContext, members: string[]): Set<string> {
+  const result = new Set<string>();
+  const queue = [...members];
+  const seen = new Set<string>();
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    if (seen.has(id) || !ctx.personToNode.has(id)) continue;
+    seen.add(id);
+    result.add(id);
+    const layer = layerOf(ctx, id);
+    for (const uid of ctx.project.persons[id]?.unionIds ?? []) {
+      for (const cid of ctx.project.unions[uid]?.childIds ?? []) {
+        if (!ctx.personToNode.has(cid) || seen.has(cid) || layerOf(ctx, cid) <= layer) continue;
+        for (const member of householdOf(ctx, cid)) {
+          if (!seen.has(member)) queue.push(member);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+function boxOf(ctx: LayoutContext, ids: Iterable<string>): { left: number; right: number } | null {
+  let left = Infinity;
+  let right = -Infinity;
+  for (const id of ids) {
+    const placement = ctx.getPlacement(id);
+    if (!placement) continue;
+    const half = personHalfWidthCells(ctx, id);
+    left = Math.min(left, placement.centerXCells - half);
+    right = Math.max(right, placement.centerXCells + half);
+  }
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return null;
+  return { left, right };
+}
+
+function shiftIds(ctx: LayoutContext, ids: Iterable<string>, delta: number): void {
+  if (Math.abs(delta) < 0.001) return;
+  for (const id of ids) {
+    const placement = ctx.getPlacement(id);
+    if (placement) placement.centerXCells += delta;
+  }
+}
+
+function layoutDescendantTree(ctx: LayoutContext, members: string[]): void {
+  if (members.length === 0 || members.every((id) => ctx.isPlaced(id))) return;
+
+  const groups = childHouseholds(ctx, members).filter((group) => group.some((id) => !ctx.isPlaced(id)));
+  for (const group of groups) layoutDescendantTree(ctx, group);
+
+  if (groups.length === 0) {
+    placeHousehold(ctx, members, 0);
+    return;
+  }
+
+  let cursor = 0;
+  for (const group of groups) {
+    const ids = [...collectSubtree(ctx, group)];
+    const box = boxOf(ctx, ids);
+    if (!box) continue;
+    shiftIds(ctx, ids, cursor - box.left);
+    const placed = boxOf(ctx, ids);
+    cursor = (placed?.right ?? cursor) + COUPLE_GAP_CELLS;
+  }
+
+  const bloodXs = groups
+    .map((group) => ctx.getPlacement(bloodChildId(ctx, members, group))?.centerXCells)
+    .filter((x): x is number => x !== undefined);
+  const mid = bloodXs.length > 0 ? (Math.min(...bloodXs) + Math.max(...bloodXs)) / 2 : 0;
+  for (const group of groups) shiftIds(ctx, collectSubtree(ctx, group), -mid);
+  placeHousehold(ctx, members, 0);
+}
+
+function arrangeAroundAnchor(ctx: LayoutContext, childIds: string[], anchorId: string): void {
+  const anchorGroup = householdOf(ctx, anchorId);
+  const anchorKey = new Set(anchorGroup);
+  const groups: string[][] = [];
+  const seen = new Set<string>();
+  for (const cid of childIds) {
+    if (seen.has(cid)) continue;
+    const group = householdOf(ctx, cid);
+    group.forEach((id) => seen.add(id));
+    const isAnchor = group.some((id) => anchorKey.has(id));
+    if (!isAnchor && group.some((id) => !ctx.isPlaced(id))) layoutDescendantTree(ctx, group);
+    groups.push(group);
+  }
+
+  const anchorIndex = groups.findIndex((group) => group.some((id) => anchorKey.has(id)));
+  if (anchorIndex < 0) return;
+  const anchorBox = boxOf(ctx, collectSubtree(ctx, anchorGroup));
+  if (!anchorBox) return;
+
+  const focusHousehold = new Set(householdOf(ctx, ctx.focusPersonId));
+  const keepFocusOnTheLeft = anchorGroup.some((id) => focusHousehold.has(id));
+  if (keepFocusOnTheLeft) {
+    let edge = anchorBox.right;
+    for (let index = 0; index < groups.length; index++) {
+      if (index === anchorIndex) continue;
+      const ids = [...collectSubtree(ctx, groups[index])].filter((id) => !anchorKey.has(id));
+      const box = boxOf(ctx, ids);
+      if (!box) continue;
+      shiftIds(ctx, ids, edge + COUPLE_GAP_CELLS - box.left);
+      edge = boxOf(ctx, ids)?.right ?? edge;
+    }
+    return;
+  }
+
+  let edge = anchorBox.left;
+  for (let index = anchorIndex - 1; index >= 0; index--) {
+    const ids = [...collectSubtree(ctx, groups[index])].filter((id) => !anchorKey.has(id));
+    const box = boxOf(ctx, ids);
+    if (!box) continue;
+    shiftIds(ctx, ids, edge - COUPLE_GAP_CELLS - box.right);
+    edge = boxOf(ctx, ids)?.left ?? edge;
+  }
+
+  edge = anchorBox.right;
+  for (let index = anchorIndex + 1; index < groups.length; index++) {
+    const ids = [...collectSubtree(ctx, groups[index])].filter((id) => !anchorKey.has(id));
+    const box = boxOf(ctx, ids);
+    if (!box) continue;
+    shiftIds(ctx, ids, edge + COUPLE_GAP_CELLS - box.left);
+    edge = boxOf(ctx, ids)?.right ?? edge;
+  }
+}
+
+function attachAncestors(ctx: LayoutContext): void {
+  const queue = [...ctx.placements.keys()];
+  const seenUnions = new Set<string>();
+
+  while (queue.length > 0) {
+    const personId = queue.shift()!;
+    const person = ctx.project.persons[personId];
+    if (!person) continue;
+
+    for (const unionId of person.parentUnionIds) {
+      if (seenUnions.has(unionId)) continue;
+      const union = ctx.project.unions[unionId];
+      if (!union) continue;
+      const childLayer = layerOf(ctx, personId);
+      const parents = union.partnerIds.filter(
+        (id) => ctx.personToNode.has(id) && layerOf(ctx, id) === childLayer - 1,
+      );
+      if (parents.length === 0) {
+        seenUnions.add(unionId);
+        continue;
+      }
+
+      for (const uid of parents.flatMap((id) => ctx.project.persons[id]?.unionIds ?? [])) {
+        seenUnions.add(uid);
+      }
+
+      const childIds = childrenOf(ctx, parents, childLayer - 1);
+      for (const cid of childIds) {
+        if (!ctx.isPlaced(cid)) layoutDescendantTree(ctx, householdOf(ctx, cid));
+      }
+      if (childIds.some((id) => ctx.isPlaced(id))) {
+        const anchor = childIds.includes(personId)
+          ? personId
+          : (childIds.find((id) => ctx.isPlaced(id)) ?? personId);
+        arrangeAroundAnchor(ctx, childIds, anchor);
+      }
+
+      const placedChildren = childIds.filter((id) => ctx.isPlaced(id));
+      if (placedChildren.length === 0) continue;
+      const xs = placedChildren.map((id) => ctx.getPlacement(id)!.centerXCells);
+      const bond = (Math.min(...xs) + Math.max(...xs)) / 2;
+      const household = householdOf(ctx, parents[0]);
+      if (household.some((id) => ctx.isPlaced(id))) {
+        const current = household
+          .map((id) => ctx.getPlacement(id)?.centerXCells)
+          .filter((x): x is number => x !== undefined);
+        const currentMid = current.length > 0 ? (Math.min(...current) + Math.max(...current)) / 2 : bond;
+        shiftIds(ctx, household.filter((id) => ctx.isPlaced(id)), bond - currentMid);
+        for (const id of household) {
+          if (!ctx.isPlaced(id)) ctx.placePerson(id, bond, { layer: childLayer - 1 });
+        }
+      } else {
+        placeHousehold(ctx, household, bond, parents);
+      }
+
+      for (const id of [...household, ...childIds]) {
+        if (ctx.isPlaced(id)) queue.push(id);
+      }
+    }
+  }
+}
+
+function placeDisconnected(ctx: LayoutContext): void {
+  const pending = [...ctx.personToNode.keys()].filter((id) => !ctx.isPlaced(id));
+  for (const personId of pending) {
+    if (ctx.isPlaced(personId)) continue;
+    const members = householdOf(ctx, personId);
+    const before = new Set(ctx.placements.keys());
+    layoutDescendantTree(ctx, members);
+    const fresh = [...ctx.placements.keys()].filter((id) => !before.has(id));
+    const box = boxOf(ctx, fresh);
+    const host = boxOf(ctx, before);
+    if (box && host) shiftIds(ctx, fresh, host.right + COUPLE_GAP_CELLS - box.left);
+  }
+  if ([...ctx.personToNode.keys()].some((id) => !ctx.isPlaced(id))) {
+    attachAncestors(ctx);
+  }
+}
+
+function recenterParents(ctx: LayoutContext): void {
+  const layers = [...new Set([...ctx.placements.values()].map((p) => p.layer))].sort((a, b) => b - a);
+  for (const childLayer of layers) {
+    for (const union of Object.values(ctx.project.unions)) {
+      const parents = union.partnerIds.filter(
+        (id) => ctx.isPlaced(id) && layerOf(ctx, id) === childLayer - 1,
+      );
+      const children = union.childIds.filter(
+        (id) => ctx.isPlaced(id) && layerOf(ctx, id) === childLayer,
+      );
+      if (parents.length === 0 || children.length === 0) continue;
+      const childXs = children.map((id) => ctx.getPlacement(id)!.centerXCells);
+      const parentXs = parents.map((id) => ctx.getPlacement(id)!.centerXCells);
+      const delta =
+        (Math.min(...childXs) + Math.max(...childXs)) / 2 -
+        (Math.min(...parentXs) + Math.max(...parentXs)) / 2;
+      if (Math.abs(delta) < 0.05) continue;
+      const household = householdOf(ctx, parents[0]).filter((id) => ctx.isPlaced(id));
+      shiftIds(ctx, household, delta);
+    }
+  }
+}
+
+function separateTouchingCards(ctx: LayoutContext): void {
+  const layers = [...new Set([...ctx.placements.values()].map((p) => p.layer))];
+  for (const layer of layers) {
+    const people = [...ctx.placements.values()]
+      .filter((p) => p.layer === layer)
+      .sort((a, b) => a.centerXCells - b.centerXCells);
+    let rightEdge = -Infinity;
+    for (const person of people) {
+      const half = personHalfWidthCells(ctx, person.personId);
+      const overlap = rightEdge + COUPLE_GAP_CELLS - (person.centerXCells - half);
+      if (overlap > 0.05) person.centerXCells += overlap;
+      rightEdge = person.centerXCells + personHalfWidthCells(ctx, person.personId);
+    }
+  }
+}
+
+

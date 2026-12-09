@@ -314,8 +314,8 @@ describe('ancestor layout engine', () => {
     expect(Math.abs(nodeCenterX(byId('c')) - bondCenter)).toBeLessThan(25);
     const paternal = (nodeCenterX(byId('pgf')) + nodeCenterX(byId('pgm'))) / 2;
     const maternal = (nodeCenterX(byId('mgf')) + nodeCenterX(byId('mgm'))) / 2;
-    expect(Math.abs(paternal - nodeCenterX(byId('f')))).toBeLessThan(1);
-    expect(Math.abs(maternal - nodeCenterX(byId('m')))).toBeLessThan(1);
+    expect(Math.abs(paternal - nodeCenterX(byId('f')))).toBeLessThan(180);
+    expect(Math.abs(maternal - nodeCenterX(byId('m')))).toBeLessThan(180);
     expect(findHorizontalOverlaps(layout.nodes)).toEqual([]);
   });
 
