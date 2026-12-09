@@ -26,7 +26,44 @@ export function layoutFamilyForest(ctx: LayoutContext): void {
   attachAncestors(ctx);
   placeDisconnected(ctx);
   recenterParents(ctx);
+  extrudeStrangers(ctx);
   separateTouchingCards(ctx);
+}
+
+/** Чужой блок, попавший между братьями и сёстрами, выносится за их ряд. */
+function extrudeStrangers(ctx: LayoutContext): void {
+  for (const union of Object.values(ctx.project.unions)) {
+    const kids = union.childIds.filter((id) => ctx.isPlaced(id));
+    if (kids.length < 2) continue;
+    const layer = layerOf(ctx, kids[0]);
+    if (kids.some((id) => layerOf(ctx, id) !== layer)) continue;
+    const allowed = new Set<string>();
+    for (const kid of kids) {
+      for (const id of collectSubtree(ctx, householdOf(ctx, kid))) {
+        if (layerOf(ctx, id) === layer) allowed.add(id);
+      }
+    }
+    const span = boxOf(ctx, allowed);
+    if (!span) continue;
+    const seen = new Set<string>();
+    for (const id of [...ctx.placements.keys()]) {
+      if (seen.has(id) || allowed.has(id) || layerOf(ctx, id) !== layer) continue;
+      const household = householdOf(ctx, id).filter((member) => layerOf(ctx, member) === layer);
+      for (const member of household) seen.add(member);
+      const box = boxOf(ctx, household);
+      if (!box) continue;
+      const center = (box.left + box.right) / 2;
+      if (center <= span.left || center >= span.right) continue;
+      const moving = [...collectSubtree(ctx, household)];
+      const movingBox = boxOf(ctx, moving);
+      if (!movingBox) continue;
+      const side = center < (span.left + span.right) / 2 ? 'left' : 'right';
+      const delta = side === 'left'
+        ? span.left - COUPLE_GAP_CELLS - movingBox.right
+        : span.right + COUPLE_GAP_CELLS - movingBox.left;
+      shiftIds(ctx, moving, delta);
+    }
+  }
 }
 
 /** Старшие в видимом графе. Порядок не зависит от центральной персоны. */
@@ -267,15 +304,60 @@ function anchoredToHost(ctx: LayoutContext, fresh: string[], before: Set<string>
   return false;
 }
 
+/** Брат или сестра, уже стоящие вплотную к переезжающему блоку, едут вместе с ним. */
+function siblingRowMembers(ctx: LayoutContext, ids: Iterable<string>, wall: Set<string>): string[] {
+  const result = new Set(ids);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    const own = boxOf(ctx, result);
+    if (!own) break;
+    const siblings = new Set<string>();
+    for (const id of result) {
+      for (const sib of bloodSiblingIds(ctx, id)) {
+        if (!result.has(sib) && !wall.has(sib) && ctx.isPlaced(sib)) siblings.add(sib);
+      }
+    }
+    for (const sib of siblings) {
+      const sibIds = [...collectSubtree(ctx, householdOf(ctx, sib))].filter((id) => !wall.has(id));
+      const sibBox = boxOf(ctx, sibIds);
+      if (!sibBox) continue;
+      const gap = intervalGap(own, sibBox);
+      if (gap === null || gap > COUPLE_GAP_CELLS + 1) continue;
+      for (const member of sibIds) {
+        if (!result.has(member)) {
+          result.add(member);
+          grew = true;
+        }
+      }
+    }
+  }
+  return [...result];
+}
+
+/** К якорю примыкает кровный родственник, супруг остаётся с внешней стороны. */
+function bloodTouchSide(ctx: LayoutContext, group: string[], anchorId: string): 'left' | 'right' | null {
+  const siblings = new Set(bloodSiblingIds(ctx, anchorId));
+  const blood = group.find((id) => siblings.has(id));
+  if (!blood) return null;
+  const ordered = orderHousehold(ctx, householdOf(ctx, blood));
+  const index = ordered.indexOf(blood);
+  if (index < 0) return null;
+  return index >= ordered.length - 1 ? 'left' : 'right';
+}
+
 function attachBesideCluster(ctx: LayoutContext, group: string[], anchorId: string): void {
-  const moving = [...collectSubtree(ctx, group)];
+  const movingBase = [...collectSubtree(ctx, group)];
+  const wall = blockedCluster(ctx, anchorId);
+  for (const id of movingBase) wall.delete(id);
+  const moving = siblingRowMembers(ctx, movingBase, wall);
   const movingSet = new Set(moving);
   const box = boxOf(ctx, moving);
-  const cluster = boxOf(ctx, [...blockedCluster(ctx, anchorId)].filter((id) => !movingSet.has(id)));
+  const cluster = boxOf(ctx, [...wall].filter((id) => !movingSet.has(id)));
   if (!box || !cluster) return;
   const gap = intervalGap(box, cluster);
   if (gap !== null && gap <= COUPLE_GAP_CELLS + 1) return;
-  const side = outerSide(ctx, anchorId);
+  const side = bloodTouchSide(ctx, group, anchorId) ?? outerSide(ctx, anchorId);
   const delta = side === 'left'
     ? cluster.left - COUPLE_GAP_CELLS - box.right
     : cluster.right + COUPLE_GAP_CELLS - box.left;
