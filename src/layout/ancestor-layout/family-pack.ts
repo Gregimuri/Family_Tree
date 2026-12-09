@@ -28,6 +28,22 @@ export function layoutFamilyForest(ctx: LayoutContext): void {
   recenterParents(ctx);
   extrudeStrangers(ctx);
   separateTouchingCards(ctx);
+  recenterParents(ctx);
+  packWithoutOverlap(ctx);
+}
+
+/** Родители уехавшего ребёнка едут вместе с ним, если других детей в этом браке нет. */
+function withExclusiveParents(ctx: LayoutContext, moving: Set<string>): string[] {
+  const result = new Set(moving);
+  for (const union of Object.values(ctx.project.unions)) {
+    const kids = union.childIds.filter((id) => ctx.isPlaced(id));
+    if (kids.length === 0 || kids.some((id) => !result.has(id))) continue;
+    for (const pid of union.partnerIds) {
+      if (!ctx.isPlaced(pid)) continue;
+      for (const member of householdOf(ctx, pid)) result.add(member);
+    }
+  }
+  return [...result];
 }
 
 /** Чужой блок, попавший между братьями и сёстрами, выносится за их ряд. */
@@ -54,7 +70,7 @@ function extrudeStrangers(ctx: LayoutContext): void {
       if (!box) continue;
       const center = (box.left + box.right) / 2;
       if (center <= span.left || center >= span.right) continue;
-      const moving = [...collectSubtree(ctx, household)];
+      const moving = withExclusiveParents(ctx, new Set(collectSubtree(ctx, household)));
       const movingBox = boxOf(ctx, moving);
       if (!movingBox) continue;
       const side = center < (span.left + span.right) / 2 ? 'left' : 'right';
@@ -565,6 +581,71 @@ function recenterParents(ctx: LayoutContext): void {
       shiftIds(ctx, household, delta);
     }
   }
+}
+
+function householdsOnLayer(ctx: LayoutContext, layer: number): string[][] {
+  const ids = [...ctx.placements.values()].filter((p) => p.layer === layer).map((p) => p.personId);
+  const seen = new Set<string>();
+  const units: string[][] = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    const group = householdOf(ctx, id).filter((member) => ctx.getPlacement(member)?.layer === layer);
+    for (const member of group) seen.add(member);
+    if (group.length > 0) units.push(group);
+  }
+  units.sort((a, b) => {
+    const ax = Math.min(...a.map((member) => ctx.getPlacement(member)!.centerXCells));
+    const bx = Math.min(...b.map((member) => ctx.getPlacement(member)!.centerXCells));
+    return ax - bx;
+  });
+  return units;
+}
+
+/** Стопка, сидящая в одной точке, встаёт в ряд вокруг этой точки. Потомки остаются на месте. */
+function spreadPile(ctx: LayoutContext, group: string[][]): void {
+  if (group.length < 2) return;
+  const boxes = group.map((unit) => boxOf(ctx, unit)!);
+  const mid = (boxes[0].left + boxes[boxes.length - 1].right) / 2;
+  let width = 0;
+  for (let i = 0; i < boxes.length; i++) {
+    width += boxes[i].right - boxes[i].left;
+    if (i > 0) width += COUPLE_GAP_CELLS;
+  }
+  let cursor = mid - width / 2;
+  for (let i = 0; i < group.length; i++) {
+    const delta = cursor - boxes[i].left;
+    if (Math.abs(delta) > 0.05) shiftIds(ctx, group[i], delta);
+    cursor += boxes[i].right - boxes[i].left + COUPLE_GAP_CELLS;
+  }
+}
+
+/**
+ * Стопка семей, севших в одну точку, разъезжается вокруг этой точки.
+ * Уже разведённый ряд и потомки не двигаются, поэтому линии к детям не растягиваются.
+ */
+function packWithoutOverlap(ctx: LayoutContext): void {
+  const layers = [...new Set([...ctx.placements.values()].map((p) => p.layer))].sort((a, b) => a - b);
+  for (const layer of layers) {
+    const units = householdsOnLayer(ctx, layer);
+    const clusters: string[][][] = [];
+    let cluster: string[][] = [];
+    let clusterRight = -Infinity;
+    for (const unit of units) {
+      const box = boxOf(ctx, unit);
+      if (!box) continue;
+      if (cluster.length > 0 && box.left < clusterRight + COUPLE_GAP_CELLS - 0.05) {
+        cluster.push(unit);
+        clusterRight = Math.max(clusterRight, box.right);
+      } else {
+        if (cluster.length > 0) clusters.push(cluster);
+        cluster = [unit];
+        clusterRight = box.right;
+      }
+    }
+    if (cluster.length > 0) clusters.push(cluster);
+
+    for (const group of clusters) spreadPile(ctx, group);
+    }
 }
 
 function separateTouchingCards(ctx: LayoutContext): void {
