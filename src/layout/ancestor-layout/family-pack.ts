@@ -95,14 +95,14 @@ function orderHousehold(ctx: LayoutContext, members: string[]): string[] {
     [...ids].sort((a, b) => marriageKey(ctx, pivotId, a) - marriageKey(ctx, pivotId, b));
 
   if (males.length === 1 && females.length >= 1) {
-    return [males[0], ...byMarriage(females, males[0])];
+    const wives = byMarriage(females, males[0]);
+    const left = wives.length > 1 ? [wives[1]] : [];
+    return [...left, males[0], wives[0], ...wives.slice(2)];
   }
   if (females.length === 1 && males.length > 1) {
     const husbands = byMarriage(males, females[0]);
-    const left: string[] = [];
-    const right: string[] = [];
-    husbands.forEach((id, index) => (index % 2 === 0 ? left : right).push(id));
-    return [...left.reverse(), females[0], ...right];
+    const right = husbands.length > 1 ? [husbands[1]] : [];
+    return [husbands[0], females[0], ...right, ...husbands.slice(2)];
   }
   return sortPartnersMaleLeft(members, ctx.project);
 }
@@ -371,15 +371,27 @@ function recenterParents(ctx: LayoutContext): void {
 function separateTouchingCards(ctx: LayoutContext): void {
   const layers = [...new Set([...ctx.placements.values()].map((p) => p.layer))];
   for (const layer of layers) {
-    const people = [...ctx.placements.values()]
-      .filter((p) => p.layer === layer)
-      .sort((a, b) => a.centerXCells - b.centerXCells);
+    const ids = [...ctx.placements.values()].filter((p) => p.layer === layer).map((p) => p.personId);
+    const seen = new Set<string>();
+    const units: string[][] = [];
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      const group = householdOf(ctx, id).filter((member) => ctx.getPlacement(member)?.layer === layer);
+      for (const member of group) seen.add(member);
+      units.push(group);
+    }
+    units.sort((a, b) => {
+      const ax = Math.min(...a.map((member) => ctx.getPlacement(member)!.centerXCells));
+      const bx = Math.min(...b.map((member) => ctx.getPlacement(member)!.centerXCells));
+      return ax - bx;
+    });
     let rightEdge = -Infinity;
-    for (const person of people) {
-      const half = personHalfWidthCells(ctx, person.personId);
-      const overlap = rightEdge + COUPLE_GAP_CELLS - (person.centerXCells - half);
-      if (overlap > 0.05) person.centerXCells += overlap;
-      rightEdge = person.centerXCells + personHalfWidthCells(ctx, person.personId);
+    for (const unit of units) {
+      const box = boxOf(ctx, unit);
+      if (!box) continue;
+      const overlap = rightEdge + COUPLE_GAP_CELLS - box.left;
+      if (overlap > 0.05) shiftIds(ctx, unit, overlap);
+      rightEdge = boxOf(ctx, unit)?.right ?? rightEdge;
     }
   }
 }
